@@ -49,25 +49,28 @@ def main():
 
     sale_items = []
 
-    for index, item in enumerate(items):
+    for item in items:
         appid = item.get("appid")
+        
+        # Pull the absolute true discount straight from Steam's API
         discount_pct = item.get("discount_pct", 0) 
         
-        # TEMPORARY TEST: Force the first game (index 0) to be a "sale"
-        if discount_pct > 0 or index == 0: 
-            # If it's our forced test game, pretend it has a 50% discount
-            display_discount = discount_pct if discount_pct > 0 else 50
+        # PRODUCTION RULE: Only trigger if the game is actually discounted on Steam
+        if discount_pct > 0: 
             game_url = f"https://store.steampowered.com/app/{appid}"
-            sale_items.append(f"🔥 *TEST ALERT* 🔥\n🎉 *Game ID {appid}* is {display_discount}% OFF!\n🔗 Link: {game_url}")
+            sale_items.append(f"🎉 *Game ID {appid}* is {discount_pct}% OFF!\n🔗 Link: {game_url}")
 
+    # Prevent message length overflow by capping at 5 alerts
     if len(sale_items) > 5:
         sale_items = sale_items[:5]
+        sale_items.append("⚠️ ...and more deals are live! Check your Steam app.")
+
     if sale_items:
-        alert_message = "🕹️ *Steam Wishlist Dynamic Alert!* 🕹️\n\n" + "\n\n".join(sale_items)
-        print("Wishlist retrieved! Dispatching to Twilio...")
+        alert_message = "🕹️ *Steam Wishlist Sale Alert!* 🕹️\n\n" + "\n\n".join(sale_items)
+        print("Sales processed! Sending message...")
         send_whatsapp_notification(alert_message)
     else:
-        print("No matches compiled.")
+        print("No games are on sale today. Skipping notification.")
 
 if __name__ == "__main__":
     main()
