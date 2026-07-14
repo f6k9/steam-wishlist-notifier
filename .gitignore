@@ -2,3 +2,5 @@
 __pycache__/
 *.pyc
 .DS_Store
+price_history.json
+last_sent.json

@@ -11,5 +11,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py .
+COPY app.py .
+COPY start.py .
+COPY price_history.json* last_sent.json* ./
 
-CMD ["python", "main.py"]
+ENV PYTHONUNBUFFERED=1
+
+CMD ["python", "start.py"]

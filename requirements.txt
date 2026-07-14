@@ -1,3 +1,7 @@
 requests
 twilio
 certifi
+fastapi
+uvicorn
+python-multipart
+streamlit
