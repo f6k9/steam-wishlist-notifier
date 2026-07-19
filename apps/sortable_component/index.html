@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8" />
+    <title>Steam Sortable List</title>
+    <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: transparent;
+            font-family: "Motiva Sans", "Trebuchet MS", Arial, Helvetica, sans-serif;
+            color: #c7d5e0;
+            overflow-x: hidden;
+        }
+
+        #list-container {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .card-row {
+            display: flex;
+            align-items: center;
+        }
+
+        /* Sidebar styling */
+        .sidebar {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            width: 40px;
+            margin-right: 16px;
+            flex-shrink: 0;
+        }
+
+        .arrow-btn {
+            background: none;
+            border: none;
+            color: #3d4f62;
+            font-size: 11px;
+            cursor: pointer;
+            padding: 2px;
+            line-height: 1;
+            transition: color 0.1s, transform 0.1s;
+        }
+
+        .arrow-btn:hover {
+            color: #66c0f4;
+        }
+
+        .arrow-btn:active {
+            transform: scale(0.85);
+        }
+
+        .arrow-disabled {
+            color: #202b38 !important;
+            cursor: not-allowed;
+            pointer-events: none;
+        }
+
+        /* 5-stripe drag handle */
+        .drag-handle {
+            cursor: grab;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            height: 14px;
+            width: 16px;
+            margin: 5px 0;
+            transition: opacity 0.1s;
+        }
+
+        .drag-handle:active {
+            cursor: grabbing;
+        }
+
+        .drag-handle div {
+            height: 2px;
+            background: #3d4f62;
+            border-radius: 1px;
+            transition: background 0.1s;
+        }
+
+        .drag-handle:hover div {
+            background: #66c0f4;
+        }
+
+        .rank-num {
+            font-size: 11px;
+            color: #7a8b9d;
+            font-weight: bold;
+            margin-top: 5px;
+            font-family: monospace;
+        }
+
+        /* Card styles matching python version */
+        .card-content {
+            flex-grow: 1;
+            display: flex;
+            background-color: #1a222b;
+            border: 1px solid #2d3742;
+            padding: 12px;
+            align-items: center;
+            border-radius: 3px;
+        }
+
+        .card-content:hover {
+            border-color: #3d4f62;
+        }
+
+        .capsule-link img {
+            width: 200px;
+            height: auto;
+            border-radius: 2px;
+            display: block;
+            border: 1px solid #3d4f62;
+        }
+
+        .capsule-link img:hover {
+            border-color: #66c0f4;
+        }
+
+        .details {
+            flex-grow: 1;
+            margin-left: 18px;
+        }
+
+        .game-title {
+            font-size: 18px;
+            font-weight: bold;
+            color: #ffffff;
+            text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.5);
+        }
+
+        .steamdb-link {
+            font-size: 12px;
+            color: #66c0f4;
+            text-decoration: none;
+            font-weight: bold;
+            margin-top: 5px;
+            display: inline-block;
+        }
+
+        .steamdb-link:hover {
+            text-decoration: underline;
+        }
+
+        .price-area {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            flex-shrink: 0;
+            margin-left: 20px;
+        }
+
+        .discount-badge {
+            background-color: #4c6b22;
+            color: #a3cf06;
+            padding: 4px 8px;
+            font-weight: bold;
+            border-radius: 2px;
+            margin-right: 12px;
+            font-size: 15px;
+        }
+
+        .no-discount-badge {
+            background-color: #202b38;
+            color: #7a8b9d;
+            padding: 4px 8px;
+            font-weight: normal;
+            border-radius: 2px;
+            margin-right: 12px;
+            font-size: 13px;
+        }
+
+        .price-text {
+            text-align: right;
+            margin-right: 15px;
+        }
+
+        .original-price {
+            font-size: 11px;
+            text-decoration: line-through;
+            color: #7a8b9d;
+        }
+
+        .current-price {
+            font-size: 16px;
+            color: #a3cf06;
+            font-weight: bold;
+        }
+
+        .no-discount-price {
+            font-size: 16px;
+            color: #c7d5e0;
+            font-weight: bold;
+        }
+
+        /* Sortable ghost class styling during drag */
+        .sortable-ghost {
+            opacity: 0.4;
+            background: #202b38;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="list-container"></div>
+
+    <script>
+        // Track the state
+        let wishlistItems = [];
+        let rankOrder = [];
+
+        function sendMessage(type, data) {
+            window.parent.postMessage({
+                ...data,
+                isStreamlitMessage: true,
+                type: type,
+            }, "*");
+        }
+
+        function sendValueToStreamlit(value) {
+            sendMessage("streamlit:setComponentValue", { value: value });
+        }
+
+        function updateHeight() {
+            setTimeout(() => {
+                const height = document.documentElement.scrollHeight || document.body.scrollHeight;
+                sendMessage("streamlit:setFrameHeight", { height: height });
+            }, 50);
+        }
+
+        // Render the list of cards
+        function renderList() {
+            const container = document.getElementById("list-container");
+            container.innerHTML = "";
+
+            rankOrder.forEach((origIdx, currentRankPos) => {
+                const item = wishlistItems[origIdx];
+                if (!item) return;
+
+                const name = item.name || "Unknown Game";
+                const appid = item.appid;
+                const imageUrl = item.image || "";
+                const pct = item.discount_pct || 0;
+                const currentPrice = item.current_price || "Coming Soon";
+                const normalPrice = item.normal_price || "Coming Soon";
+                const storeUrl = `https://store.steampowered.com/app/${appid}`;
+
+                // Create row element
+                const row = document.createElement("div");
+                row.className = "card-row";
+                row.setAttribute("data-orig-idx", origIdx);
+
+                // Sidebar html
+                const isFirst = currentRankPos === 0;
+                const isLast = currentRankPos === rankOrder.length - 1;
+
+                const sidebarHtml = `
+                    <div class="sidebar">
+                        <button class="arrow-btn ${isFirst ? 'arrow-disabled' : ''}" onclick="moveItem(${currentRankPos}, -1)" title="Move Up">▲</button>
+                        <div class="drag-handle">
+                            <div></div>
+                            <div></div>
+                            <div></div>
+                            <div></div>
+                            <div></div>
+                        </div>
+                        <button class="arrow-btn ${isLast ? 'arrow-disabled' : ''}" onclick="moveItem(${currentRankPos}, 1)" title="Move Down">▼</button>
+                        <div class="rank-num">${currentRankPos + 1}</div>
+                    </div>
+                `;
+
+                // Content html
+                let priceHtml = "";
+                let discountBadge = "";
+
+                if (pct > 0) {
+                    discountBadge = `<div class="discount-badge">-${pct}%</div>`;
+                    priceHtml = `
+                        <div class="price-text">
+                            <div class="original-price">${normalPrice}</div>
+                            <div class="current-price">${currentPrice}</div>
+                        </div>
+                    `;
+                } else {
+                    discountBadge = `<div class="no-discount-badge">No discount</div>`;
+                    priceHtml = `
+                        <div class="price-text">
+                            <div class="no-discount-price">${currentPrice}</div>
+                        </div>
+                    `;
+                }
+
+                // Platform list formatting
+                const platList = [];
+                const platDict = item.platforms || {};
+                if (platDict.windows) platList.push("Win");
+                if (platDict.mac) platList.push("Mac");
+                if (platDict.linux) platList.push("Linux");
+                const platStr = platList.length > 0 ? platList.join(" | ") : "Win";
+
+                // Deck compatibility badge formatting
+                let deckHtml = "";
+                const deckC = item.deck_compat || "unknown";
+                if (deckC === "verified") {
+                    deckHtml = `<span style="color: #a3cf06; background-color: #233c16; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: bold; margin-left: 10px;">✓ Deck Verified</span>`;
+                } else if (deckC === "playable") {
+                    deckHtml = `<span style="color: #e5a93b; background-color: #3b2b16; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: bold; margin-left: 10px;">⚠ Deck Playable</span>`;
+                }
+
+                let demoHtml = "";
+                if (item.has_demo) {
+                    demoHtml = `<span style="color: #66c0f4; background-color: #1b2838; border: 1px solid #3d6c8f; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: bold; margin-left: 10px;">Demo Available</span>`;
+                }
+
+                // Commented out bundles feature:
+                let bundleHtml = "";
+                // const bundles = item.steam_bundles || [];
+                // if (bundles.length > 0) {
+                //     const bundleIds = bundles.map(b => b.bundleid).join(",");
+                //     const bundleNames = bundles.map(b => b.name).join(", ");
+                //     bundleHtml = `<span style="color: #66c0f4; background-color: #1b2838; border: 1px solid #2d4157; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: bold; margin-left: 10px; cursor: pointer;" onclick="viewBundle('${bundleIds}')" title="Also sold in: {bundleNames}">Bundle Available</span>`;
+                // }
+
+                const contentHtml = `
+                    <div class="card-content">
+                        <div style="flex-shrink: 0;">
+                            <a href="${storeUrl}" target="_blank" class="capsule-link">
+                                <img src="${imageUrl}" alt="${name}" />
+                            </a>
+                        </div>
+                        <div class="details">
+                            <div class="game-title">${name}</div>
+                            <div style="font-size: 12px; color: #7a8b9d; margin-top: 5px;">
+                                <span style="color: #556a80; font-size: 11px; margin-right: 15px;">${platStr}</span>
+                                <a href="https://steamdb.info/app/${appid}/" target="_blank" class="steamdb-link" style="margin-top: 0; display: inline-block;">🌐 View on SteamDB</a>
+                                ${deckHtml}
+                                ${demoHtml}
+                                ${bundleHtml}
+                            </div>
+                        </div>
+                        <div class="price-area">
+                            ${discountBadge}
+                            ${priceHtml}
+                        </div>
+                    </div>
+                `;
+
+                row.innerHTML = sidebarHtml + contentHtml;
+                container.appendChild(row);
+            });
+
+            updateHeight();
+        }
+
+        // Action: View bundle details
+        window.viewBundle = function (bundleIds) {
+            sendValueToStreamlit({ action: "view_bundle", bundle_ids: bundleIds });
+        };
+
+        // Action: swap items
+        window.moveItem = function (index, direction) {
+            const targetIndex = index + direction;
+            if (targetIndex < 0 || targetIndex >= rankOrder.length) return;
+
+            // Swap in rankOrder
+            const temp = rankOrder[index];
+            rankOrder[index] = rankOrder[targetIndex];
+            rankOrder[targetIndex] = temp;
+
+            // Re-render instantly
+            renderList();
+
+            // Send new order back to Streamlit
+            sendValueToStreamlit({ action: "reorder", rank_order: rankOrder });
+        };
+
+        // Initialize SortableJS
+        const el = document.getElementById('list-container');
+        new Sortable(el, {
+            handle: '.drag-handle',
+            animation: 180,
+            ghostClass: 'sortable-ghost',
+            onEnd: function (evt) {
+                // Get the new order of original indices from the DOM elements
+                const rows = Array.from(el.children);
+                const newOrder = rows.map(r => parseInt(r.getAttribute("data-orig-idx"), 10));
+
+                // Update local rankOrder state
+                rankOrder = newOrder;
+
+                // Re-render to refresh arrow disabled states and rank numbers
+                renderList();
+
+                // Send new order back to Streamlit
+                sendValueToStreamlit({ action: "reorder", rank_order: newOrder });
+            }
+        });
+
+        // Listen for data from Streamlit
+        window.addEventListener("message", (event) => {
+            const data = event.data;
+            if (data.type === "streamlit:render") {
+                wishlistItems = data.args.wishlist_items || [];
+                rankOrder = data.args.rank_order || [];
+                renderList();
+            }
+        });
+
+        // Signal component is ready
+        sendMessage("streamlit:componentReady", { apiVersion: 1 });
+    </script>
+</body>
+
+</html>

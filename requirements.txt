@@ -4,4 +4,5 @@ certifi
 fastapi
 uvicorn
 python-multipart
-streamlit
+streamlit
+discord.py

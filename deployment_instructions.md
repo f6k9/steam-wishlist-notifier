@@ -14,10 +14,41 @@ docker build -t steam-wishlist-notifier .
 ```
 
 ### Run the Container
-Run the container and load environment variables from your `.env` file:
+Create the empty DB files and logs directory on your host to support persistent volume mounts:
 ```powershell
-docker run -d --name steam-notifier -p 8000:8000 --env-file .env --restart unless-stopped steam-wishlist-notifier
+mkdir logs
+New-Item -ItemType File -Force -Path "steam_data.db"
+New-Item -ItemType File -Force -Path "discord_bot.db"
 ```
+
+Run the container, binding directories to persist wishlist, logs, and Discord data:
+```powershell
+docker run -d --name steam-notifier `
+  -p 8000:8000 `
+  -p 8501:8501 `
+  -v "C:\path\to\your\steam_data.db:/app/steam_data.db" `
+  -v "C:\path\to\your\discord_bot.db:/app/discord_bot.db" `
+  -v "C:\path\to\your\logs:/app/logs" `
+  --env-file .env `
+  --restart unless-stopped `
+  steam-wishlist-notifier
+```
+
+---
+
+## 2. Discord Bot Setup (Optional)
+
+To enable the Discord bot integration:
+1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) and create an Application.
+2. In the **Bot** settings:
+   - Copy the bot token and add it to your `.env` file as `DISCORD_BOT_TOKEN`.
+   - Enable the **Message Content Intent** and **Server Members Intent** under **Privileged Gateway Intents**.
+3. In the **OAuth2 URL Generator** settings:
+   - Select the `bot` scope.
+   - Under Bot Permissions, select `Manage Channels`, `Read Messages/View Channels`, `Send Messages`, and `Use Slash Commands`.
+   - Use the generated URL to invite the bot to your server.
+4. Set up alerts: In your Discord server channel, type `!setup` (or `/setup`) to configure where alerts go. Use `!add <link>` (or `/add`) to watchlist games.
+
 
 ---
 

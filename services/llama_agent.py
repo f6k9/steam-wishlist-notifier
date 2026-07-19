@@ -1,0 +1,192 @@
+import json
+import os
+import time
+import requests
+from typing import List
+from services.tools import BaseTool
+from services import db
+from services.app_logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class LlamaAgent:
+    def __init__(self, api_key=None, api_url=None, model=None, tools: List[BaseTool] = None):
+        self.api_key = api_key or os.environ.get("GROQ_API_KEY")
+        self.api_url = api_url or os.environ.get("LLAMA_API_URL", "https://api.groq.com/openai/v1")
+        self.model = model or os.environ.get("LLAMA_MODEL", "llama-3.3-70b-versatile")
+        self.tools: List[BaseTool] = tools or []
+        self._tool_registry = {tool.get_name(): tool for tool in self.tools}
+
+    def ask(self, user_message, user_id=None, max_retries=3):
+        """Sends the message to the Llama (Groq) API with dynamically registered tool definitions.
+        If Llama invokes a tool, it dispatches to the registered tool by name and submits the results back.
+        Maintains conversational history keyed by user_id via SQLite.
+        """
+        if not self.api_key:
+            return "Error: GROQ_API_KEY is not configured in the backend environment."
+
+        url = f"{self.api_url.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+        # 1. Load conversation history from SQLite
+        history = []
+        if user_id:
+            try:
+                history = db.get_chat_history(user_id, limit=14)
+            except Exception as e:
+                logger.warning(f"Failed to load chat history for user '{user_id}': {e}")
+
+        system_prompt = (
+            "You are an interactive Steam Wishlist Assistant. You have access to tools to check a user's wishlist, search for game details, compare prices to historical lows, check Steam bundle availability, and get review summaries.\n"
+            "RULES FOR CONVERSATIONAL RESPONSES:\n"
+            "- Be extremely concise, neat, and direct. Avoid overwhelming the user with long text blocks. Keep chat answers to 1-3 sentences maximum unless listing games.\n"
+            "- Never repeat or list the entire wishlist games list unless explicitly asked to show the list.\n"
+            "- If asked 'what is the best' or similar, directly analyze the history and return the single best game/deal with a 1-sentence reasoning.\n"
+            "- Use double newlines \\n\\n for paragraph breaks to ensure neat formatting in Markdown.\n"
+            "Refer to the conversation history to answer follow-up queries or remember context."
+        )
+
+        tool_definitions = [tool.get_definition() for tool in self.tools]
+        last_error = None
+
+        for attempt in range(max_retries):
+            try:
+                messages = (
+                    [{"role": "system", "content": system_prompt}]
+                    + history
+                    + [{"role": "user", "content": user_message}]
+                )
+
+                payload = {
+                    "model": self.model,
+                    "messages": messages,
+                    "tools": tool_definitions,
+                    "tool_choice": "auto",
+                }
+
+                logger.info(f"Sending prompt to Llama (attempt {attempt + 1}/{max_retries}): '{user_message}'")
+                response = requests.post(url, headers=headers, json=payload, timeout=30)
+                if response.status_code != 200:
+                    logger.error(f"Groq API error {response.status_code}: {response.text}")
+                response.raise_for_status()
+                data = response.json()
+
+                choice = data.get("choices", [{}])[0]
+                assistant_message = choice.get("message", {})
+                tool_calls = assistant_message.get("tool_calls")
+
+                if tool_calls:
+                    logger.info(f"Tool calls requested: {[tc.get('function', {}).get('name') for tc in tool_calls]}")
+                    messages.append(assistant_message)
+
+                    for tool_call in tool_calls:
+                        func_name = tool_call.get("function", {}).get("name")
+                        args_str = tool_call.get("function", {}).get("arguments", "{}")
+                        try:
+                            args = json.loads(args_str)
+                        except Exception:
+                            args = {}
+
+                        tool = self._tool_registry.get(func_name)
+                        if tool:
+                            logger.info(f"Dispatching to tool '{func_name}' with args: {args}")
+                            tool_result = tool.run(**args)
+                        else:
+                            logger.warning(f"Unknown tool '{func_name}' was requested.")
+                            tool_result = {"error": f"Tool '{func_name}' is not registered."}
+
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tool_call.get("id"),
+                            "name": func_name,
+                            "content": json.dumps(tool_result),
+                        })
+
+                    system_prompt_format = (
+                        "You are an interactive Steam Wishlist Assistant.\n"
+                        "RULES FOR RESPONDING TO THE USER:\n"
+                        "- If the user asks for a listing/list of all wishlist deals, use the header: *Steam Wishlist Live Sale Alert* and format the games neatly as bullet points with double newlines \\n\\n (bold game names, show discount, sale/initial price, and link).\n"
+                        "- If the user is asking for advice, recommendations, help choosing what to buy, or 'what is the best', DO NOT just dump the entire list. Instead, analyze and compare the discounted games (considering discount percentage, price, and ratings). Select the top 1-2 absolute best deals on the wishlist and explain in a friendly, conversational manner why they are the best value (e.g. historical low, massive savings, or high review score).\n"
+                        "- Keep responses extremely neat and readable. Do not use excessive emojis (keep at most 1-2 clean symbols in the entire response)."
+                    )
+                    messages[0] = {"role": "system", "content": system_prompt_format}
+
+                    second_payload = {"model": self.model, "messages": messages}
+                    logger.info("Sending tool output back to Llama for final response...")
+                    second_response = requests.post(url, headers=headers, json=second_payload, timeout=30)
+                    if second_response.status_code != 200:
+                        logger.error(f"Groq API second call error {second_response.status_code}: {second_response.text}")
+                    second_response.raise_for_status()
+                    second_data = second_response.json()
+
+                    final_content = second_data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    final_response = final_content
+                else:
+                    final_response = assistant_message.get("content", "")
+
+                # 2. Persist conversation turn to SQLite
+                if user_id:
+                    try:
+                        db.append_chat_message(user_id, "user", user_message)
+                        db.append_chat_message(user_id, "assistant", final_response)
+                    except Exception as e:
+                        logger.warning(f"Failed to save chat history for user '{user_id}': {e}")
+
+                return final_response
+
+            except Exception as e:
+                last_error = e
+                if "response" in locals() and hasattr(response, "text"):
+                    logger.error(f"Error on attempt {attempt + 1}: {e}. Body: {response.text}")
+                elif "second_response" in locals() and hasattr(second_response, "text"):
+                    logger.error(f"Error on attempt {attempt + 1} (second call): {e}. Body: {second_response.text}")
+                else:
+                    logger.error(f"Error on attempt {attempt + 1}: {e}")
+                time.sleep(0.5)
+
+        return f"Sorry, I couldn't process that request due to a Llama API connection issue: {last_error}"
+
+    def generate_proactive_digest(self, sale_items):
+        """Generates a personalized, friendly daily deals digest using Llama."""
+        if not self.api_key or not sale_items:
+            return "Steam Wishlist Live Sale Alert!\n\n" + "\n\n".join(sale_items)
+
+        url = f"{self.api_url.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+
+        system_prompt = (
+            "You are a friendly, expert gaming assistant.\n"
+            "Write a personalized, highly engaging daily alert digest message to notify a user about discounts on their Steam wishlist.\n"
+            "RULES FOR WRITING THE DIGEST:\n"
+            "- Start with an engaging greeting and brief intro (e.g., 'Hey! I found some awesome sale drops on your wishlist today!').\n"
+            "- Present each discounted game. Mention its name (in bold), the discount %, current sale price, and if it is at its historical all-time low.\n"
+            "- Provide a 1-sentence interesting take or recommendation for each game, or note which one is the absolute best value.\n"
+            "- Keep the total message concise and formatted clearly for reading on WhatsApp.\n"
+            "- Do not use excessive emojis (keep at most 1-2 clean symbols in the entire message)."
+        )
+
+        deals_text = "\n\n".join(sale_items)
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"Today's wishlist sale deals data:\n{deals_text}"},
+        ]
+
+        try:
+            payload = {"model": self.model, "messages": messages, "temperature": 0.7}
+            response = requests.post(url, headers=headers, json=payload, timeout=30)
+            response.raise_for_status()
+            data = response.json()
+            digest = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            if digest:
+                return digest
+        except Exception as e:
+            logger.error(f"Error generating proactive digest: {e}")
+
+        return "*Steam Wishlist Live Sale Alert!*\n\n" + deals_text

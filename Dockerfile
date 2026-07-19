@@ -10,10 +10,15 @@ RUN apt-get update && \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py .
-COPY app.py .
-COPY start.py .
-COPY price_history.json* last_sent.json* ./
+COPY start.py ./
+COPY apps/ ./apps/
+COPY services/ ./services/
+
+# Copy last_sent.json only (price_history, wishlist cache, chat history now live in SQLite)
+COPY last_sent.json* ./
+
+# Create log directory so the rotating file handler can write immediately
+RUN mkdir -p /app/logs
 
 ENV PYTHONUNBUFFERED=1
 
