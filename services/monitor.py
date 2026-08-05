@@ -1,10 +1,13 @@
+import os
 import time
 import threading
 from services.app_logger import get_logger
 
 logger = get_logger(__name__)
 
-MAX_LISTED_DEALS = 5
+# How many games the digest describes in full. The rest are summarised in a
+# single trailing line, since both WhatsApp and Telegram cap message length.
+MAX_LISTED_DEALS = int(os.environ.get("DIGEST_MAX_DEALS", "12"))
 
 
 class WishlistMonitor:
@@ -21,7 +24,13 @@ class WishlistMonitor:
         logger.info("Launched background check thread.")
 
     def build_sale_items(self, items):
-        """Formats the discounted entries of a wishlist into message blocks."""
+        """Formats discounted wishlist entries into message blocks.
+
+        Returns (blocks, remaining) where `remaining` counts the deals beyond
+        MAX_LISTED_DEALS. The overflow note is deliberately not part of the
+        blocks: it is appended after the digest is written, because the model
+        tends to drop or reword a line that looks like a closing sentence.
+        """
         sale_items = []
         for item in items:
             if item.get("discount_pct", 0) <= 0:
@@ -43,14 +52,8 @@ class WishlistMonitor:
                 f"Link: {game_url}"
             )
 
-        if len(sale_items) > MAX_LISTED_DEALS:
-            extra = len(sale_items) - MAX_LISTED_DEALS
-            sale_items = sale_items[:MAX_LISTED_DEALS]
-            sale_items.append(
-                f"...and {extra} more {'deal' if extra == 1 else 'deals'} on your wishlist."
-            )
-
-        return sale_items
+        remaining = max(0, len(sale_items) - MAX_LISTED_DEALS)
+        return sale_items[:MAX_LISTED_DEALS], remaining
 
     def check_once(self):
         """Runs a single wishlist check and sends the digest if anything is on sale.
@@ -70,17 +73,23 @@ class WishlistMonitor:
             return "no_wishlist"
 
         logger.info(f"Wishlist returned {len(items)} items.")
-        sale_items = self.build_sale_items(items)
+        sale_items, remaining = self.build_sale_items(items)
         if not sale_items:
             logger.info("No games are on sale today.")
             return "no_deals"
 
-        logger.info(f"{len(sale_items)} deal blocks to report.")
+        logger.info(f"Reporting {len(sale_items)} deals in full, {remaining} summarised.")
         if self.agent:
             logger.info("Generating proactive daily digest using LlamaAgent...")
             alert_message = self.agent.generate_proactive_digest(sale_items)
         else:
             alert_message = "Steam Wishlist Live Sale Alert!\n\n" + "\n\n".join(sale_items)
+
+        if remaining:
+            alert_message += (
+                f"\n\n...and {remaining} more {'deal' if remaining == 1 else 'deals'} "
+                "on your wishlist."
+            )
 
         if self.notifier.check_and_send_daily_alert(alert_message):
             return "sent"

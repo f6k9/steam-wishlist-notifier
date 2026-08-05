@@ -249,6 +249,7 @@ class LlamaAgent:
             "- Never start a line with '*' followed by a space, and never use '-', '+' or numbers as bullet markers. The game name itself opens the block.\n"
             "- Use single asterisks for bold and nothing else. Never use '**', '__', '##' or tables.\n"
             "- Every asterisk must be paired: one before the game name and one directly after it.\n"
+            "- Write one block for EVERY game in the data, in the order given. Never omit, merge or summarise a game, however many there are.\n"
             "- Copy prices, discounts and links exactly as given. Never invent or convert a number.\n"
             "- Include each game's store link as the last line of its own block.\n"
             "- No closing sentence, no sign-off, and at most one emoji in the whole message."
