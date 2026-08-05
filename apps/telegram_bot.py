@@ -15,6 +15,7 @@ from services.env import load_env
 load_env()
 
 from services import db
+from services.config import get_settings
 from services.steam_client import SteamClient
 from services.notifier import TelegramNotifier
 from services.llama_agent import LlamaAgent
@@ -69,8 +70,9 @@ class TelegramBot:
     """
 
     def __init__(self, bot_token=None, steam_id=None, poll_timeout=30):
-        self.bot_token = bot_token or os.environ.get("TELEGRAM_BOT_TOKEN")
-        self.steam_id = steam_id or os.environ.get("STEAM_ID")
+        settings = get_settings()
+        self.bot_token = bot_token or settings.telegram_bot_token
+        self.steam_id = steam_id or settings.steam_id
         self.poll_timeout = poll_timeout
         self.offset = None
 

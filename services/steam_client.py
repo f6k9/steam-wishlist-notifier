@@ -5,14 +5,11 @@ import concurrent.futures
 import datetime
 from services.price_history import PriceHistoryManager
 from services.cheapshark_client import CheapSharkClient
+from services.config import get_settings
 from services import db
 from services.app_logger import get_logger
 
 logger = get_logger(__name__)
-
-# A live fetch smaller than this fraction of the cached wishlist is treated as a
-# truncated (rate-limited) response rather than a genuine removal of games.
-TRUNCATION_TOLERANCE = float(os.environ.get("WISHLIST_TRUNCATION_TOLERANCE", "0.8"))
 
 # Mock wishlist dataset for fallback when Steam rate limits or cookie secure token expires
 MOCK_WISHLIST = [
@@ -124,11 +121,20 @@ MOCK_WISHLIST = [
 ]
 
 class SteamClient:
-    def __init__(self, api_key=None, cookie_secure=None, cheapshark_client=None, price_manager=None):
-        self.api_key = api_key or os.environ.get("STEAM_API_KEY")
-        self.cookie_secure = cookie_secure or os.environ.get("STEAM_COOKIE_SECURE")
+    def __init__(self, api_key=None, cookie_secure=None, cheapshark_client=None,
+                 price_manager=None, truncation_tolerance=None):
+        settings = get_settings()
+        self.api_key = api_key or settings.steam_api_key
+        self.cookie_secure = cookie_secure or settings.steam_cookie_secure
         self.cheapshark_client = cheapshark_client or CheapSharkClient()
         self.price_manager = price_manager or PriceHistoryManager(cheapshark_client=self.cheapshark_client)
+        # A live fetch smaller than this fraction of the cache is treated as a
+        # truncated (rate-limited) response rather than a genuine removal.
+        self.truncation_tolerance = (
+            truncation_tolerance
+            if truncation_tolerance is not None
+            else settings.wishlist_truncation_tolerance
+        )
 
     def get_wishlist(self, steam_id):
         # Read existing cache from SQLite to check its size
@@ -141,7 +147,7 @@ class SteamClient:
         # A wishlist legitimately shrinks when games are bought or removed, so only
         # a steep drop is treated as a partial fetch — an exact-count rule would
         # pin the cache forever after a single removal.
-        min_expected = len(cached_items) * TRUNCATION_TOLERANCE
+        min_expected = len(cached_items) * self.truncation_tolerance
         if items and (not cached_items or len(items) >= min_expected):
             # Commented out bundles feature:
             # for item in items:
@@ -193,7 +199,7 @@ class SteamClient:
                         dedup.append({"bundleid": bid, "name": clean_name})
                 return dedup
         except Exception as e:
-            print(f"SteamClient: bundle scrape error for app {appid}: {e}")
+            logger.warning(f"Bundle scrape failed for app {appid}: {e}")
         return []
 
     def get_steam_bundle_details(self, bundleid):
@@ -266,7 +272,7 @@ class SteamClient:
                         "store_url": f"https://store.steampowered.com/bundle/{bundleid}/"
                     }
         except Exception as e:
-            print(f"SteamClient: Error fetching bundle details for {bundleid}: {e}")
+            logger.warning(f"Bundle details failed for bundle {bundleid}: {e}")
         
         # Mock bundle fallback for local testing
         try:
@@ -403,7 +409,7 @@ class SteamClient:
                         })
                     return items
             except Exception as e:
-                print(f"Store wishlist cookie-based fetch failed: {e}. Trying public API fallback...")
+                logger.warning(f"Cookie-based wishlist fetch failed: {e}. Trying public API fallback...")
 
         # 2. Public API + App Details API Fallback (runs without cookies, gets names + accurate discounts in SAR)
         url = "https://api.steampowered.com/IWishlistService/GetWishlist/v1/"
@@ -420,7 +426,7 @@ class SteamClient:
                 return []
                 
             appids = [item.get("appid") for item in raw_items if item.get("appid")]
-            print(f"Public API: Retrieved {len(appids)} app IDs. Fetching prices...")
+            logger.info(f"Public API returned {len(appids)} app IDs. Fetching prices...")
             
             return self.fetch_games_by_ids(appids)
         except Exception as e:
@@ -627,7 +633,7 @@ class SteamClient:
                             appid = str(items[0].get("id"))
                             title = items[0].get("name")
                 except Exception as se:
-                    print(f"Steam store search failed: {se}")
+                    logger.warning(f"Steam store search failed for '{query}': {se}")
                     
                 # 2. Falls back to CheapShark search
                 if not appid:
@@ -713,10 +719,11 @@ class SteamClient:
             
             return deal_info
         except Exception as e:
-            print(f"Error in get_game_details: {e}")
+            logger.error(f"get_game_details failed for '{query}': {e}")
             return {"error": f"Failed to retrieve details for game: {e}"}
 
-    def format_price_sar(self, price_str):
+    @staticmethod
+    def format_price_sar(price_str):
         if not price_str:
             return "Coming Soon"
         if price_str.lower() in ["free", "free to play"]:

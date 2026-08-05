@@ -8,7 +8,10 @@ import sqlite3
 import threading
 from datetime import datetime
 
+from services.app_logger import get_logger
 from services.paths import resolve_data_path
+
+logger = get_logger(__name__)
 
 DB_PATH = resolve_data_path(os.environ.get("DISCORD_DB_PATH"), "discord_bot.db")
 _lock = threading.Lock()
@@ -63,7 +66,7 @@ def init_db() -> None:
                 cursor.execute("ALTER TABLE discord_wishlist ADD COLUMN target_price REAL")
                 conn.commit()
         except Exception as e:
-            print(f"discord_db: Migration error: {e}")
+            logger.warning(f"Schema migration skipped: {e}")
         
         conn.close()
 
@@ -119,7 +122,7 @@ def add_to_wishlist(guild_id: str, appid: int, added_by: str, target_price: floa
             conn.commit()
             success = True
         except sqlite3.Error as e:
-            print(f"discord_db: failed to add to wishlist: {e}")
+            logger.error(f"Failed to add game to guild wishlist: {e}")
             success = False
         finally:
             conn.close()

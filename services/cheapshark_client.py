@@ -1,24 +1,16 @@
-import os
 import time
 import threading
 import requests
 import urllib3
 from services.app_logger import get_logger
+from services.config import get_settings
 
 logger = get_logger(__name__)
 
-# CheapShark rejects requests without a descriptive User-Agent, so every call
-# must identify this client or the API returns an error payload instead of data.
-DEFAULT_USER_AGENT = os.environ.get(
-    "CHEAPSHARK_USER_AGENT",
-    "SteamWishlistNotifier/1.0 (https://github.com/f6k9/steam-wishlist-notifier)"
-)
-
 
 # A wishlist refresh fans out over many app IDs at once; without pacing, CheapShark
-# answers HTTP 429 and the price history silently degrades. Shared across instances
-# and threads so the whole process respects one request budget.
-_REQUEST_INTERVAL = float(os.environ.get("CHEAPSHARK_REQUEST_INTERVAL", "0.4"))
+# answers HTTP 429 and the price history silently degrades. The clock is shared
+# across instances and threads so the whole process respects one request budget.
 _rate_lock = threading.Lock()
 _last_request_at = 0.0
 
@@ -26,16 +18,21 @@ _last_request_at = 0.0
 class CheapSharkClient:
     MAX_RETRIES = 3
 
-    def __init__(self, user_agent=None):
+    def __init__(self, user_agent=None, request_interval=None):
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        self.headers = {"User-Agent": user_agent or DEFAULT_USER_AGENT}
+        settings = get_settings()
+        self.headers = {"User-Agent": user_agent or settings.cheapshark_user_agent}
+        self.request_interval = (
+            request_interval
+            if request_interval is not None
+            else settings.cheapshark_request_interval
+        )
 
-    @staticmethod
-    def _throttle():
-        """Spaces outgoing requests by at least _REQUEST_INTERVAL seconds."""
+    def _throttle(self):
+        """Spaces outgoing requests by at least request_interval seconds."""
         global _last_request_at
         with _rate_lock:
-            wait = _REQUEST_INTERVAL - (time.monotonic() - _last_request_at)
+            wait = self.request_interval - (time.monotonic() - _last_request_at)
             if wait > 0:
                 time.sleep(wait)
             _last_request_at = time.monotonic()

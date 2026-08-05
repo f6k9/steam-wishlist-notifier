@@ -1,5 +1,8 @@
 from abc import ABC, abstractmethod
-import json
+
+from services.app_logger import get_logger
+
+logger = get_logger(__name__)
 
 class BaseTool(ABC):
     @abstractmethod
@@ -58,7 +61,7 @@ class WishlistTool(BaseTool):
         if not target_id:
             return {"error": "No Steam ID provided."}
         
-        print(f"WishlistTool: executing get_steam_wishlist for {target_id}")
+        logger.info(f"WishlistTool: fetching wishlist for {target_id}")
         raw_wishlist = self.steam_client.get_wishlist(target_id)
         if raw_wishlist is None:
             return {"error": "Failed to retrieve wishlist."}
@@ -111,7 +114,7 @@ class GameDetailsTool(BaseTool):
         if not query:
             return {"error": "No query provided for game details."}
         
-        print(f"GameDetailsTool: executing get_game_details for '{query}'")
+        logger.info(f"GameDetailsTool: looking up '{query}'")
         return self.steam_client.get_game_details(query)
 
 

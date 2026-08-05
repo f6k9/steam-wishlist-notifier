@@ -1,22 +1,24 @@
-import os
 import time
 import threading
 from services.app_logger import get_logger
+from services.config import get_settings
 
 logger = get_logger(__name__)
 
-# How many games the digest describes in full. The rest are summarised in a
-# single trailing line, since both WhatsApp and Telegram cap message length.
-MAX_LISTED_DEALS = int(os.environ.get("DIGEST_MAX_DEALS", "12"))
-
 
 class WishlistMonitor:
-    def __init__(self, steam_client, notifier, steam_id=None, agent=None):
+    def __init__(self, steam_client, notifier, steam_id=None, agent=None, max_listed_deals=None):
+        settings = get_settings()
         self.steam_client = steam_client
         self.notifier = notifier
-        self.steam_id = steam_id
+        self.steam_id = steam_id or settings.steam_id
         self.agent = agent
         self.lock = threading.Lock()
+        # How many games the digest describes in full. The rest are summarised
+        # in one trailing line, since both channels cap message length.
+        self.max_listed_deals = (
+            max_listed_deals if max_listed_deals is not None else settings.digest_max_deals
+        )
 
     def start_background_check(self):
         """Launches the daily checking loop on a separate daemon thread."""
@@ -27,7 +29,7 @@ class WishlistMonitor:
         """Formats discounted wishlist entries into message blocks.
 
         Returns (blocks, remaining) where `remaining` counts the deals beyond
-        MAX_LISTED_DEALS. The overflow note is deliberately not part of the
+        max_listed_deals. The overflow note is deliberately not part of the
         blocks: it is appended after the digest is written, because the model
         tends to drop or reword a line that looks like a closing sentence.
         """
@@ -52,8 +54,8 @@ class WishlistMonitor:
                 f"Link: {game_url}"
             )
 
-        remaining = max(0, len(sale_items) - MAX_LISTED_DEALS)
-        return sale_items[:MAX_LISTED_DEALS], remaining
+        remaining = max(0, len(sale_items) - self.max_listed_deals)
+        return sale_items[:self.max_listed_deals], remaining
 
     def check_once(self):
         """Runs a single wishlist check and sends the digest if anything is on sale.

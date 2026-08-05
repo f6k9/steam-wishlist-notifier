@@ -6,6 +6,7 @@ import requests
 from abc import ABC, abstractmethod
 from twilio.rest import Client
 from services.app_logger import get_logger
+from services.config import get_settings
 
 logger = get_logger(__name__)
 
@@ -25,10 +26,11 @@ class BaseNotifier(ABC):
 
 class WhatsAppNotifier(BaseNotifier):
     def __init__(self, account_sid=None, auth_token=None, from_number=None, to_number=None, last_sent_file="last_sent.json"):
-        self.account_sid = account_sid or os.environ.get("TWILIO_ACCOUNT_SID")
-        self.auth_token = auth_token or os.environ.get("TWILIO_AUTH_TOKEN")
-        self.from_number = from_number or os.environ.get("FROM_WHATSAPP")
-        self.to_number = to_number or os.environ.get("TO_WHATSAPP")
+        settings = get_settings()
+        self.account_sid = account_sid or settings.twilio_account_sid
+        self.auth_token = auth_token or settings.twilio_auth_token
+        self.from_number = from_number or settings.from_whatsapp
+        self.to_number = to_number or settings.to_whatsapp
         self.last_sent_file = last_sent_file
 
     def send_message(self, text, recipient=None):
@@ -67,8 +69,9 @@ class TelegramNotifier(BaseNotifier):
     MAX_MESSAGE_LEN = 4096
 
     def __init__(self, bot_token=None, chat_id=None, last_sent_file="last_sent_telegram.json"):
-        self.bot_token = bot_token or os.environ.get("TELEGRAM_BOT_TOKEN")
-        self.chat_id = chat_id or os.environ.get("TELEGRAM_CHAT_ID")
+        settings = get_settings()
+        self.bot_token = bot_token or settings.telegram_bot_token
+        self.chat_id = chat_id or settings.telegram_chat_id
         self.last_sent_file = last_sent_file
 
     @property

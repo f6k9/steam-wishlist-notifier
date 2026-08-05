@@ -16,6 +16,7 @@ load_env()
 
 from services import db
 from services.app_logger import get_logger
+from services.config import get_settings
 from services.steam_client import SteamClient
 from services.notifier import WhatsAppNotifier, TelegramNotifier, CompositeNotifier
 from services.llama_agent import LlamaAgent
@@ -32,53 +33,38 @@ from services.tools import (
 logger = get_logger("daily_digest")
 
 
-def build_notifier():
-    """Assembles every channel that has credentials configured."""
+def build_notifier(settings):
+    """Assembles every channel that is fully configured."""
     channels = []
 
-    whatsapp_ready = bool(
-        os.environ.get("TWILIO_ACCOUNT_SID")
-        and os.environ.get("TWILIO_AUTH_TOKEN")
-        and os.environ.get("FROM_WHATSAPP")
-        and os.environ.get("TO_WHATSAPP")
-    )
-    telegram_ready = bool(
-        os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID")
-    )
-
-    # Spell out what is and is not configured: on a scheduled runner this log is
-    # the only way to tell a missing secret from a delivery failure.
-    logger.info(f"WhatsApp configured: {whatsapp_ready}")
-    logger.info(f"Telegram configured: {telegram_ready}")
-
-    if whatsapp_ready:
+    if settings.whatsapp_configured:
         channels.append(WhatsAppNotifier())
-    if telegram_ready:
+    if settings.telegram_configured:
         channels.append(TelegramNotifier())
 
     return CompositeNotifier(channels), len(channels)
 
 
 def main():
+    settings = get_settings()
+    logger.info(f"Configuration: {settings.describe()}")
+
+    # Validate everything up front: on a scheduled runner this log is the only
+    # way to tell a missing secret from a genuine delivery failure.
+    problems = settings.problems()
+    for problem in problems:
+        logger.error(problem)
+    if any(p.startswith(("STEAM_ID", "No notification")) for p in problems):
+        return 1
+
     db.init_db()
 
-    steam_id = os.environ.get("STEAM_ID")
-    if not steam_id:
-        logger.critical("STEAM_ID is not configured. Nothing to check.")
-        return 1
-
-    notifier, channel_count = build_notifier()
-    if not channel_count:
-        logger.critical(
-            "No notification channel configured. Set Twilio (WhatsApp) or "
-            "TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID."
-        )
-        return 1
-
+    steam_id = settings.steam_id
+    notifier, _ = build_notifier(settings)
     steam_client = SteamClient()
 
     agent = None
-    if os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or os.environ.get("GROQ_API_KEY"):
+    if settings.llm_configured:
         tools = [
             WishlistTool(steam_client=steam_client, default_steam_id=steam_id),
             GameDetailsTool(steam_client=steam_client),

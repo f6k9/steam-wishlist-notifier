@@ -13,6 +13,8 @@ from services.env import load_env
 
 load_env()
 
+from services.app_logger import get_logger
+from services.config import get_settings
 from services.steam_client import SteamClient
 from services.notifier import WhatsAppNotifier, TelegramNotifier, CompositeNotifier
 from services.llama_agent import LlamaAgent
@@ -26,10 +28,14 @@ from services.tools import (
     GetReviewSummaryTool
 )
 
+logger = get_logger(__name__)
+
+
 class WishlistApp:
     def __init__(self):
         self.app = FastAPI()
-        self.steam_id = os.environ.get("STEAM_ID")
+        settings = get_settings()
+        self.steam_id = settings.steam_id
 
         # Instantiate core services (shared across monitor and agent)
         self.steam_client = SteamClient()
@@ -38,7 +44,7 @@ class WishlistApp:
         # to every channel that is configured.
         self.notifier = WhatsAppNotifier()
         digest_channels = [self.notifier]
-        if os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"):
+        if settings.telegram_configured:
             digest_channels.append(TelegramNotifier())
         self.digest_notifier = CompositeNotifier(digest_channels)
 
@@ -88,29 +94,22 @@ class WishlistApp:
         return Response(content=twiml, media_type="application/xml")
 
 
-# Export module-level constants for imports in dashboard_app.py
-STEAM_ID = os.environ.get("STEAM_ID")
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
-TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID")
+# Module-level constants kept for dashboard_app.py, which imports them.
+STEAM_ID = get_settings().steam_id
+GROQ_API_KEY = get_settings().llm_api_key
+TWILIO_ACCOUNT_SID = get_settings().twilio_account_sid
 
 # Create global instance for uvicorn runner
 wishlist_app = WishlistApp()
 app = wishlist_app.app
 
 if __name__ == "__main__":
+    settings = get_settings()
+
+    for problem in settings.problems():
+        logger.warning(problem)
+    logger.info(f"Configuration: {settings.describe()}")
+
     port = int(os.environ.get("PORT", "8000"))
-
-    missing_vars = []
-    if not STEAM_ID: missing_vars.append("STEAM_ID")
-    if not TWILIO_ACCOUNT_SID: missing_vars.append("TWILIO_ACCOUNT_SID")
-    if not os.environ.get("TWILIO_AUTH_TOKEN"): missing_vars.append("TWILIO_AUTH_TOKEN")
-    if not os.environ.get("FROM_WHATSAPP"): missing_vars.append("FROM_WHATSAPP")
-    if not os.environ.get("TO_WHATSAPP"): missing_vars.append("TO_WHATSAPP")
-    if not GROQ_API_KEY: missing_vars.append("GROQ_API_KEY")
-
-    if missing_vars:
-        print(f"WARNING: The following environment variables are missing: {', '.join(missing_vars)}")
-        print("Please check your .env file or configuration.")
-
-    print(f"Starting server on port {port}...")
+    logger.info(f"Starting server on port {port}...")
     uvicorn.run("apps.wishlist_app:app", host="0.0.0.0", port=port, reload=False)
