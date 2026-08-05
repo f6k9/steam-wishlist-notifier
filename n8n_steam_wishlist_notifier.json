@@ -1,0 +1,1111 @@
+{
+  "name": "Steam Wishlist Notifier (AI-integrated)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -880,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "steam_id",
+              "value": "={{ $vars.STEAM_ID }}",
+              "type": "string"
+            },
+            {
+              "id": "s2",
+              "name": "max_deals",
+              "value": 5,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -660,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.steampowered.com/IWishlistService/GetWishlist/v1/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "steamid",
+              "value": "={{ $json.steam_id }}"
+            },
+            {
+              "name": "key",
+              "value": "={{ $vars.STEAM_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Get Wishlist (Steam API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -440,
+        -160
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mirrors SteamClient._fetch_wishlist_live(): pull the app IDs out of\n// IWishlistService/GetWishlist and emit one item per appid so the next\n// HTTP node can fan out over the Steam app-details API.\nconst response = $input.first().json?.response ?? {};\nconst rawItems = response.items ?? [];\n\nif (!rawItems.length) {\n  return [];\n}\n\nreturn rawItems\n  .filter((item) => item.appid)\n  .map((item) => ({ json: { appid: item.appid } }));"
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Extract App IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -220,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://store.steampowered.com/api/appdetails",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "appids",
+              "value": "={{ $json.appid }}"
+            },
+            {
+              "name": "cc",
+              "value": "SA"
+            },
+            {
+              "name": "l",
+              "value": "english"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "batching": {
+            "batch": {
+              "batchSize": 10,
+              "batchInterval": 1000
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Get App Details (cc=SA)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        -160
+      ],
+      "alwaysOutputData": false,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mirrors SteamClient.fetch_single_game() + WishlistMonitor.run_daily_loop():\n// normalise each app-details payload and keep only the discounted titles.\nconst formatSar = (value) => {\n  if (!value) return 'Coming Soon';\n  const cleaned = String(value).replace(/SAR|SR|sar|sr|,/g, '').trim();\n  const match = cleaned.match(/[-+]?\\d*\\.\\d+|\\d+/);\n  if (!match) return `${cleaned} SR`;\n  const num = parseFloat(match[0]);\n  return Number.isInteger(num) ? `${num} SR` : `${num.toFixed(2)} SR`;\n};\n\nconst deals = [];\n\nfor (const item of $input.all()) {\n  const payload = item.json ?? {};\n  const appidKey = Object.keys(payload)[0];\n  const entry = payload[appidKey];\n  if (!entry?.success || !entry.data) continue;\n\n  const data = entry.data;\n  const price = data.price_overview;\n  if (!price || !price.discount_percent) continue; // skip unreleased / full-price\n\n  deals.push({\n    json: {\n      appid: Number(appidKey),\n      name: data.name ?? `Game ID ${appidKey}`,\n      discount_pct: price.discount_percent,\n      current_price: formatSar(price.final_formatted),\n      normal_price: formatSar(price.initial_formatted || price.final_formatted),\n      current_cents: price.final,\n      image: data.header_image ?? null,\n      url: `https://store.steampowered.com/app/${appidKey}`,\n    },\n  });\n}\n\n// Best discounts first, so the digest cap keeps the most interesting deals.\ndeals.sort((a, b) => b.json.discount_pct - a.json.discount_pct);\nreturn deals;"
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Normalize & Filter Discounts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $input.all().length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "name": "Any Deals Today?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mirrors the message assembly in WishlistMonitor.run_daily_loop():\n// cap at 5 deals, append the \"...and more\" line, and collapse to one item.\nconst maxDeals = 5;\nconst all = $input.all().map((i) => i.json);\nconst shown = all.slice(0, maxDeals);\n\nconst blocks = shown.map((g) =>\n  [\n    `${g.name} is ${g.discount_pct}% OFF!`,\n    `Current Price: ${g.current_price}`,\n    `Normal Price: ${g.normal_price}`,\n    `Link: ${g.url}`,\n  ].join('\\n')\n);\n\nif (all.length > maxDeals) {\n  const extra = all.length - maxDeals;\n  blocks.push(`...and ${extra} more ${extra === 1 ? 'deal' : 'deals'} on your wishlist.`);\n}\n\nreturn [\n  {\n    json: {\n      deal_count: all.length,\n      deals_text: blocks.join('\\n\\n'),\n      fallback_message: '*Steam Wishlist Live Sale Alert!*\\n\\n' + blocks.join('\\n\\n'),\n    },\n  },\n];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000008",
+      "name": "Build Digest Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $vars.GROQ_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: $vars.LLAMA_MODEL || 'llama-3.3-70b-versatile',\n  temperature: 0.7,\n  messages: [\n    { role: 'system', content: \"You are a friendly, expert gaming assistant.\\nWrite a personalized, highly engaging daily alert digest message to notify a user about discounts on their Steam wishlist.\\nRULES FOR WRITING THE DIGEST:\\n- Start with an engaging greeting and brief intro.\\n- Present each discounted game. Mention its name (in bold), the discount %, and current sale price.\\n- Provide a 1-sentence take or recommendation for each game, or note which one is the absolute best value.\\n- Keep the total message concise and formatted clearly for reading on WhatsApp.\\n- Do not use excessive emojis (at most 1-2 clean symbols in the entire message).\" },\n    { role: 'user', content: \"Today's wishlist sale deals data:\\n\" + $json.deals_text }\n  ]\n}) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000009",
+      "name": "Groq: Generate Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -260
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "m1",
+              "name": "alert_message",
+              "value": "={{ $json.choices?.[0]?.message?.content || $('Build Digest Input').item.json.fallback_message }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000a",
+      "name": "Digest or Fallback",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1100,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "from": "={{ $vars.FROM_WHATSAPP }}",
+        "to": "={{ $vars.TO_WHATSAPP }}",
+        "toWhatsapp": true,
+        "message": "={{ $json.alert_message }}",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000b",
+      "name": "Send WhatsApp Digest",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        -260
+      ],
+      "credentials": {
+        "twilioApi": {
+          "id": "twilio-credential",
+          "name": "Twilio account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $vars.TELEGRAM_CHAT_ID }}",
+        "text": "={{ $json.alert_message }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000018",
+      "name": "Send Telegram Digest",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        -400
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-credential",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000019",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -880,
+        840
+      ],
+      "webhookId": "a1000000-0000-4000-8000-000000000019",
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-credential",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Telegram Trigger').item.json.message?.text || '' }}",
+        "options": {
+          "systemMessage": "=You are an interactive Steam Wishlist Assistant on Telegram. You can look up details for one specific game at a time (price, discount, rating) with get_game_details.\n\nCRITICAL FACTUAL RULES:\n- You have NO knowledge of any game's price, discount, rating or release date. That information exists only in tool results.\n- If the user names a game, or asks about any price, discount or rating, you MUST call a tool before answering. Never answer such a question from memory.\n- Report tool results exactly as returned. Never convert, estimate, round or invent a number.\n- If a tool returns an error or no data, say so plainly instead of guessing.\n\nRULES FOR CONVERSATIONAL RESPONSES:\n- Be extremely concise, neat, and direct. Keep answers to 1-3 sentences unless the user explicitly asks for a list of games.\n- Never repeat the entire wishlist unless explicitly asked to show the list.\n- If asked 'what is the best' or similar, analyse the discounted games (discount %, price, ratings) and return the single best deal with one sentence of reasoning.\n- Use double newlines for paragraph breaks so the reply renders neatly.\n- Do not use excessive emojis (at most 1-2 clean symbols in the entire response).\n- Prices are for the Saudi store (SAR / SR).\n- You cannot read the whole wishlist. If the user wants every deal or the full list, tell them to send /deals or /list.\n- Call at most one tool per turn, and answer with what it returns."
+        }
+      },
+      "id": "a1000000-0000-4000-8000-00000000001a",
+      "name": "Telegram Wishlist Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.9,
+      "position": [
+        -620,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "=telegram:{{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "contextWindowLength": 14
+      },
+      "id": "a1000000-0000-4000-8000-00000000001b",
+      "name": "Telegram Chat Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        -620,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Telegram Trigger').item.json.message.chat.id }}",
+        "text": "={{ $json.output }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "a1000000-0000-4000-8000-00000000001c",
+      "name": "Send Telegram Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -340,
+        840
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-credential",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Telegram branch\nMirrors `apps/telegram_bot.py`. Create the bot with @BotFather, add the token as a Telegram credential, and the trigger registers its own webhook.\n\nThe digest also fans out to Telegram (top right), matching `CompositeNotifier` in the Python project.",
+        "height": 220,
+        "width": 460,
+        "color": 6
+      },
+      "id": "a1000000-0000-4000-8000-00000000001d",
+      "name": "Note: Telegram",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -880,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Daily digest pipeline\nReplaces `services/monitor.py` + `services/notifier.py`.\n\nSchedule (24h) -> Steam wishlist -> per-app pricing (cc=SA) -> keep discounted -> Groq digest -> Twilio WhatsApp.\n\nThe 24h rate-limit from `last_sent.json` is handled by the schedule itself.",
+        "height": 260,
+        "width": 460,
+        "color": 4
+      },
+      "id": "a1000000-0000-4000-8000-00000000000c",
+      "name": "Note: Digest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -880,
+        -520
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000d",
+      "name": "Twilio WhatsApp Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -880,
+        340
+      ],
+      "webhookId": "a1000000-0000-4000-8000-00000000000d"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "w1",
+              "name": "user_message",
+              "value": "={{ $json.body?.Body || $json.body?.message || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "w2",
+              "name": "user_id",
+              "value": "={{ $json.body?.From || 'dashboard' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000000e",
+      "name": "Parse Inbound Message",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -660,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.user_message }}",
+        "options": {
+          "systemMessage": "=You are an interactive Steam Wishlist Assistant. You can look up details for one specific game at a time (price, discount, rating) with get_game_details.\n\nCRITICAL FACTUAL RULES:\n- You have NO knowledge of any game's price, discount, rating or release date. That information exists only in tool results.\n- If the user names a game, or asks about any price, discount or rating, you MUST call a tool before answering. Never answer such a question from memory.\n- Report tool results exactly as returned. Never convert, estimate, round or invent a number.\n- If a tool returns an error or no data, say so plainly instead of guessing.\n\nRULES FOR CONVERSATIONAL RESPONSES:\n- Be extremely concise, neat, and direct. Keep answers to 1-3 sentences unless the user explicitly asks for a list of games.\n- Never repeat the entire wishlist unless explicitly asked to show the list.\n- If asked 'what is the best' or similar, analyse the discounted games (discount %, price, ratings) and return the single best deal with one sentence of reasoning.\n- Use double newlines for paragraph breaks so the reply renders neatly.\n- Do not use excessive emojis (at most 1-2 clean symbols in the entire response).\n- Prices are for the Saudi store (SAR / SR).\n- You cannot read the whole wishlist. If the user wants every deal or the full list, tell them to send /deals or /list.\n- Call at most one tool per turn, and answer with what it returns."
+        }
+      },
+      "id": "a1000000-0000-4000-8000-00000000000f",
+      "name": "Steam Wishlist Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.9,
+      "position": [
+        -420,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "model": "={{ $vars.LLAMA_MODEL || 'llama-3.3-70b-versatile' }}",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000010",
+      "name": "Groq Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        -480,
+        560
+      ],
+      "credentials": {
+        "groqApi": {
+          "id": "groq-credential",
+          "name": "Groq account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Parse Inbound Message').item.json.user_id }}",
+        "contextWindowLength": 14
+      },
+      "id": "a1000000-0000-4000-8000-000000000011",
+      "name": "Chat Memory (per user)",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        -320,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "name": "get_wishlist",
+        "description": "Returns the app IDs on the user's Steam wishlist. Call get_game_details afterwards for names and prices.",
+        "url": "https://api.steampowered.com/IWishlistService/GetWishlist/v1/",
+        "sendQuery": true,
+        "parametersQuery": {
+          "values": [
+            {
+              "name": "key",
+              "valueProvider": "fieldValue",
+              "value": "={{ $vars.STEAM_API_KEY }}"
+            },
+            {
+              "name": "steamid",
+              "valueProvider": "modelRequired",
+              "description": "The user's 17-digit Steam ID. It is given in the system message."
+            }
+          ]
+        },
+        "optimizeResponse": true
+      },
+      "id": "a1000000-0000-4000-8000-000000000012",
+      "name": "Tool: Wishlist",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        -160,
+        560
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "name": "get_game_details",
+        "description": "Returns Saudi-store (SAR) price, discount and details for one Steam game, by its numeric App ID.",
+        "url": "https://store.steampowered.com/api/appdetails",
+        "sendQuery": true,
+        "parametersQuery": {
+          "values": [
+            {
+              "name": "appids",
+              "valueProvider": "modelRequired",
+              "description": "The numeric Steam App ID of the game to look up."
+            },
+            {
+              "name": "cc",
+              "valueProvider": "fieldValue",
+              "value": "SA"
+            }
+          ]
+        },
+        "optimizeResponse": true
+      },
+      "id": "a1000000-0000-4000-8000-000000000013",
+      "name": "Tool: Game Details",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseDataSource": "set",
+        "responseBody": "=<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Message>{{ $json.output }}</Message></Response>",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000014",
+      "name": "Reply (TwiML)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -60,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Conversational branch\nReplaces `services/llama_agent.py` + `services/tools.py` + `apps/wishlist_app.py`.\n\nPoint your Twilio WhatsApp sandbox \"When a message comes in\" webhook at this node's production URL. The agent's window memory replaces the SQLite chat history.",
+        "height": 240,
+        "width": 460,
+        "color": 5
+      },
+      "id": "a1000000-0000-4000-8000-000000000015",
+      "name": "Note: Chat",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -880,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Required environment variables\n`STEAM_ID`, `STEAM_API_KEY`, `GROQ_API_KEY`, `LLAMA_MODEL`, `FROM_WHATSAPP`, `TO_WHATSAPP`.\n\nCredentials to attach after import: **Twilio** (Send WhatsApp Digest) and **Groq** (Groq Chat Model).",
+        "height": 200,
+        "width": 380,
+        "color": 3
+      },
+      "id": "a1000000-0000-4000-8000-000000000016",
+      "name": "Note: Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        880,
+        -560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { status: 'no_deals', checked_at: new Date().toISOString() } }];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000017",
+      "name": "No Deals Today",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "t1",
+              "leftValue": "={{ $json.message?.text || '' }}",
+              "rightValue": "/deals",
+              "operator": {
+                "type": "string",
+                "operation": "startsWith"
+              }
+            },
+            {
+              "id": "t2",
+              "leftValue": "={{ $json.message?.text || '' }}",
+              "rightValue": "/list",
+              "operator": {
+                "type": "string",
+                "operation": "startsWith"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-00000000001e",
+      "name": "Is Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -760,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.steampowered.com/IWishlistService/GetWishlist/v1/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "steamid",
+              "value": "={{ $vars.STEAM_ID }}"
+            },
+            {
+              "name": "key",
+              "value": "={{ $vars.STEAM_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a1000000-0000-4000-8000-00000000001f",
+      "name": "Deals: Get Wishlist",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -540,
+        700
+      ],
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json?.response ?? {};\nconst rawItems = response.items ?? [];\nif (!rawItems.length) return [];\nreturn rawItems.filter((i) => i.appid).map((i) => ({ json: { appid: i.appid } }));"
+      },
+      "id": "a1000000-0000-4000-8000-000000000020",
+      "name": "Deals: Extract App IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -320,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://store.steampowered.com/api/appdetails",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "appids",
+              "value": "={{ $json.appid }}"
+            },
+            {
+              "name": "cc",
+              "value": "SA"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000,
+          "batching": {
+            "batch": {
+              "batchSize": 10,
+              "batchInterval": 1000
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000021",
+      "name": "Deals: Get App Details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -100,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deterministic reply for /deals and /list — no LLM involved.\n// /deals shows only discounted games; /list shows the whole wishlist.\nconst MAX_SHOWN = 20;\n\nconst command = ($('Telegram Trigger').first().json.message?.text || '')\n  .trim()\n  .toLowerCase();\nconst listAll = command.startsWith('/list');\n\nconst formatSar = (value) => {\n  if (!value) return 'n/a';\n  const cleaned = String(value).replace(/SAR|SR|sar|sr|,/g, '').trim();\n  const match = cleaned.match(/[-+]?\\d*\\.\\d+|\\d+/);\n  if (!match) return `${cleaned} SR`;\n  const num = parseFloat(match[0]);\n  return Number.isInteger(num) ? `${num} SR` : `${num.toFixed(2)} SR`;\n};\n\nconst games = [];\n\nfor (const item of $input.all()) {\n  const payload = item.json ?? {};\n  const appidKey = Object.keys(payload)[0];\n  const entry = payload[appidKey];\n  if (!entry?.success || !entry.data) continue;\n\n  const data = entry.data;\n  const price = data.price_overview;\n  const comingSoon = data.release_date?.coming_soon;\n\n  games.push({\n    name: data.name ?? `Game ${appidKey}`,\n    discount: price?.discount_percent ?? 0,\n    current: price ? formatSar(price.final_formatted) : (comingSoon ? 'Coming Soon' : 'n/a'),\n    normal: price ? formatSar(price.initial_formatted || price.final_formatted) : '',\n    url: `https://store.steampowered.com/app/${appidKey}`,\n  });\n}\n\nconst selected = listAll ? games : games.filter((g) => g.discount > 0);\n\nif (!selected.length) {\n  return [\n    {\n      json: {\n        output: listAll\n          ? 'Your wishlist looks empty.'\n          : 'Nothing on your wishlist is discounted right now.',\n      },\n    },\n  ];\n}\n\n// Discounts first, then alphabetical, so the cap keeps the interesting entries.\nselected.sort((a, b) => b.discount - a.discount || a.name.localeCompare(b.name));\n\nconst shown = selected.slice(0, MAX_SHOWN);\nconst blocks = shown.map((g) => {\n  if (!g.discount) return `*${g.name}*\\n${g.current}\\n${g.url}`;\n  return `*${g.name}* - ${g.discount}% off\\n${g.current} (was ${g.normal})\\n${g.url}`;\n});\n\nif (selected.length > shown.length) {\n  const extra = selected.length - shown.length;\n  blocks.push(`...and ${extra} more.`);\n}\n\nconst header = listAll\n  ? `*Your wishlist (${selected.length} games)*`\n  : `*${selected.length} deal${selected.length === 1 ? '' : 's'} on your wishlist*`;\n\nreturn [{ json: { output: header + '\\n\\n' + blocks.join('\\n\\n') } }];\n"
+      },
+      "id": "a1000000-0000-4000-8000-000000000022",
+      "name": "Command: Format Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        120,
+        700
+      ]
+    }
+  ],
+  "connections": {
+    "Daily Schedule": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get Wishlist (Steam API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Wishlist (Steam API)": {
+      "main": [
+        [
+          {
+            "node": "Extract App IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract App IDs": {
+      "main": [
+        [
+          {
+            "node": "Get App Details (cc=SA)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get App Details (cc=SA)": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Filter Discounts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Filter Discounts": {
+      "main": [
+        [
+          {
+            "node": "Any Deals Today?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Deals Today?": {
+      "main": [
+        [
+          {
+            "node": "Build Digest Input",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Deals Today",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Digest Input": {
+      "main": [
+        [
+          {
+            "node": "Groq: Generate Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq: Generate Digest": {
+      "main": [
+        [
+          {
+            "node": "Digest or Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest or Fallback": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Digest",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Telegram Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Is Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Wishlist Agent": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Chat Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Telegram Wishlist Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio WhatsApp Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Inbound Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Inbound Message": {
+      "main": [
+        [
+          {
+            "node": "Steam Wishlist Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Steam Wishlist Agent": {
+      "main": [
+        [
+          {
+            "node": "Reply (TwiML)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Steam Wishlist Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Telegram Wishlist Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat Memory (per user)": {
+      "ai_memory": [
+        [
+          {
+            "node": "Steam Wishlist Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: Wishlist": {
+      "ai_tool": [
+        [
+          {
+            "node": "Steam Wishlist Agent",
+            "type": "ai_tool",
+            "index": 0
+          },
+          {
+            "node": "Telegram Wishlist Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: Game Details": {
+      "ai_tool": [
+        [
+          {
+            "node": "Steam Wishlist Agent",
+            "type": "ai_tool",
+            "index": 0
+          },
+          {
+            "node": "Telegram Wishlist Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Command?": {
+      "main": [
+        [
+          {
+            "node": "Deals: Get Wishlist",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram Wishlist Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deals: Get Wishlist": {
+      "main": [
+        [
+          {
+            "node": "Deals: Extract App IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deals: Extract App IDs": {
+      "main": [
+        [
+          {
+            "node": "Deals: Get App Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deals: Get App Details": {
+      "main": [
+        [
+          {
+            "node": "Command: Format Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Command: Format Reply": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

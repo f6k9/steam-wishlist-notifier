@@ -12,6 +12,20 @@ class PriceHistoryManager:
         self.lock = threading.Lock()
         self.cheapshark_client = cheapshark_client or CheapSharkClient()
 
+    @staticmethod
+    def _parse_price(price_str):
+        """Extracts the numeric value from a price string, or None if there isn't one."""
+        if not price_str:
+            return None
+        match = re.findall(r"[-+]?\d*\.\d+|\d+", str(price_str).replace(",", ""))
+        if not match:
+            return None
+        try:
+            value = float(match[0])
+            return value if value > 0 else None
+        except ValueError:
+            return None
+
     def get_historical_low(self, appid, current_price_str, normal_price_str=None):
         """Tracks and retrieves the lowest seen price for a game appid.
 
@@ -45,7 +59,15 @@ class PriceHistoryManager:
                                 cheapest_info.get("cheapestPriceEver", {}).get("price", 0)
                             )
                             if cheap_usd > 0:
-                                lowest_val_sar = cheap_usd * 3.75
+                                # CheapShark reports US pricing. Steam's regional (SA)
+                                # price is not a straight FX conversion, so scale the
+                                # historical discount by the local full price when we
+                                # know it; fall back to the pegged 3.75 SAR/USD rate.
+                                normal_sar = self._parse_price(normal_price_str)
+                                if normal_sar:
+                                    lowest_val_sar = (cheap_usd / normal_usd) * normal_sar
+                                else:
+                                    lowest_val_sar = cheap_usd * 3.75
                                 saved_low_str = f"{lowest_val_sar:.2f} SR"
                 except Exception as ex:
                     logger.warning(f"Failed to bootstrap historical low for app {appid}: {ex}")

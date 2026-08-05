@@ -10,6 +10,10 @@ from services.app_logger import get_logger
 
 logger = get_logger(__name__)
 
+# A live fetch smaller than this fraction of the cached wishlist is treated as a
+# truncated (rate-limited) response rather than a genuine removal of games.
+TRUNCATION_TOLERANCE = float(os.environ.get("WISHLIST_TRUNCATION_TOLERANCE", "0.8"))
+
 # Mock wishlist dataset for fallback when Steam rate limits or cookie secure token expires
 MOCK_WISHLIST = [
     {
@@ -133,8 +137,12 @@ class SteamClient:
         # 1. Try to fetch live data
         items = self._fetch_wishlist_live(steam_id)
 
-        # 2. If successful AND not a rate-limited truncated result
-        if items and (len(items) >= len(cached_items) or not cached_items):
+        # 2. Accept the live result unless it looks truncated by rate limiting.
+        # A wishlist legitimately shrinks when games are bought or removed, so only
+        # a steep drop is treated as a partial fetch — an exact-count rule would
+        # pin the cache forever after a single removal.
+        min_expected = len(cached_items) * TRUNCATION_TOLERANCE
+        if items and (not cached_items or len(items) >= min_expected):
             # Commented out bundles feature:
             # for item in items:
             #     item["steam_bundles"] = self.get_steam_bundles(item.get("appid"))
@@ -624,16 +632,13 @@ class SteamClient:
                 # 2. Falls back to CheapShark search
                 if not appid:
                     try:
-                        search_url = f"https://www.cheapshark.com/api/1.0/games?title={urllib.parse.quote(query)}"
-                        r = requests.get(search_url, verify=False, timeout=10)
-                        if r.status_code == 200:
-                            search_results = r.json()
-                            if search_results:
-                                match = next((item for item in search_results if item.get("steamAppID")), search_results[0])
-                                appid = match.get("steamAppID")
-                                title = match.get("external")
+                        search_results = self.cheapshark_client.search_game(query)
+                        if search_results:
+                            match = next((item for item in search_results if item.get("steamAppID")), search_results[0])
+                            appid = match.get("steamAppID")
+                            title = match.get("external")
                     except Exception as ce:
-                        print(f"CheapShark search fallback failed: {ce}")
+                        logger.warning(f"CheapShark search fallback failed: {ce}")
                 
             if not appid:
                 return {"error": f"Could not find Steam App ID for query '{query}'."}
@@ -673,18 +678,16 @@ class SteamClient:
             steam_rating_count = "0"
             metacritic_score = app_data.get("metacritic", {}).get("score", "N/A")
             
-            deals_url = f"https://www.cheapshark.com/api/1.0/deals?steamAppID={appid}"
+            # Routed through CheapSharkClient so the required User-Agent is sent.
             try:
-                dr = requests.get(deals_url, verify=False, timeout=10)
-                if dr.status_code == 200:
-                    deals = dr.json()
-                    if deals:
-                        steam_deal = next((d for d in deals if d.get("storeID") == "1"), deals[0])
-                        steam_rating_text = steam_deal.get("steamRatingText", steam_rating_text)
-                        steam_rating_percent = f"{steam_deal.get('steamRatingPercent')}%" if steam_deal.get('steamRatingPercent') else steam_rating_percent
-                        steam_rating_count = steam_deal.get("steamRatingCount", steam_rating_count)
-            except Exception as re:
-                print(f"Failed to fetch reviews for app {appid}: {re}")
+                deals = self.cheapshark_client.get_game_deals(appid)
+                if deals:
+                    steam_deal = next((d for d in deals if d.get("storeID") == "1"), deals[0])
+                    steam_rating_text = steam_deal.get("steamRatingText", steam_rating_text)
+                    steam_rating_percent = f"{steam_deal.get('steamRatingPercent')}%" if steam_deal.get('steamRatingPercent') else steam_rating_percent
+                    steam_rating_count = steam_deal.get("steamRatingCount", steam_rating_count)
+            except Exception as rev_err:
+                logger.warning(f"Failed to fetch reviews for app {appid}: {rev_err}")
                 
             # Historical low
             if current_price == "Free":

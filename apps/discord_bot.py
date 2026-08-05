@@ -13,6 +13,10 @@ from discord.ext import commands
 # Fix import path for running standalone
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from services.env import load_env
+
+load_env()
+
 from services import discord_db
 from services.discord_monitor import DiscordMonitor
 from services.steam_client import SteamClient

@@ -4,7 +4,12 @@ __pycache__/
 .DS_Store
 price_history.json
 last_sent.json
+last_sent_telegram.json
 *.db
 chat_history.json
 wishlist_cache.json
-logs/
+logs/
+.venv/
+venv/
+*.bak
+*.bak-*

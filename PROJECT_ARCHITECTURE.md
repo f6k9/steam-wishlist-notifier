@@ -20,7 +20,8 @@ steam-wishlist-notifier - AI-integrated/
 │   ├── __init__.py
 │   ├── wishlist_app.py         # WishlistApp: FastAPI routes, Twilio WhatsApp Webhooks
 │   ├── dashboard_app.py        # Streamlit dashboard: wishlist view & inline agent chat
-│   └── discord_bot.py          # DiscordBot: prefix & slash commands, interactive search dropdowns
+│   ├── discord_bot.py          # DiscordBot: prefix & slash commands, interactive search dropdowns
+│   └── telegram_bot.py         # TelegramBot: long-polling Bot API bot wired to the same agent
 │
 └── services/                   # Core business logic
     ├── __init__.py
@@ -31,9 +32,9 @@ steam-wishlist-notifier - AI-integrated/
     ├── cheapshark_client.py    # CheapSharkClient: query deals and historical low conversions
     ├── price_history.py        # PriceHistoryManager: tracks all-time lows in SAR via SQLite
     ├── steam_client.py         # SteamClient: scrapes bundle data, fetches wishlists, queries reviews
-    ├── notifier.py             # BaseNotifier interface + WhatsAppNotifier (Twilio)
+    ├── notifier.py             # BaseNotifier + WhatsAppNotifier (Twilio) + TelegramNotifier + CompositeNotifier
     ├── tools.py                # BaseTool interface + WishlistTool + GameDetailsTool
-    └── llama_agent.py          # LlamaAgent: conversational LLM tool router via Groq API
+    └── llama_agent.py          # LlamaAgent: conversational tool router over any OpenAI-compatible API
 ```
 
 ---
@@ -82,6 +83,25 @@ classDiagram
         +last_sent_file: str
     }
 
+    class TelegramNotifier {
+        +bot_token: str
+        +chat_id: str
+        +last_sent_file: str
+    }
+
+    class CompositeNotifier {
+        +notifiers: list~BaseNotifier~
+    }
+
+    class TelegramBot {
+        +bot_token: str
+        +agent: LlamaAgent
+        +notifier: TelegramNotifier
+        +get_updates() list
+        +handle_message(message) void
+        +run() void
+    }
+
     class BaseTool {
         <<interface>>
         +get_name() str
@@ -120,6 +140,12 @@ classDiagram
     SteamClient --> CheapSharkClient
     SteamClient --> PriceHistoryManager
     WhatsAppNotifier --|> BaseNotifier
+    TelegramNotifier --|> BaseNotifier
+    CompositeNotifier --|> BaseNotifier
+    CompositeNotifier --> BaseNotifier
+    TelegramBot --> LlamaAgent
+    TelegramBot --> TelegramNotifier
+    TelegramBot --> SteamClient
     WishlistTool --|> BaseTool
     GameDetailsTool --|> BaseTool
     WishlistTool --> SteamClient

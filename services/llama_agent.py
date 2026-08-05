@@ -9,14 +9,76 @@ from services.app_logger import get_logger
 
 logger = get_logger(__name__)
 
+# Known OpenAI-compatible providers: base URL + a sensible default model.
+# Any other provider works too — just set LLM_BASE_URL explicitly.
+PROVIDER_DEFAULTS = {
+    "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
+    "groq": ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+    "together": ("https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
+    "openrouter": ("https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct"),
+    "ollama": ("http://localhost:11434/v1", "llama3.3"),
+}
+
+
+def resolve_llm_config(api_key=None, api_url=None, model=None):
+    """Resolves credentials for any OpenAI-compatible Chat Completions endpoint.
+
+    Precedence: explicit arguments > generic LLM_* variables > provider-specific
+    variables (OPENAI_*, GROQ_*) > legacy LLAMA_* variables. This lets the same
+    agent talk to OpenAI, Groq, Together, OpenRouter, or a local Ollama/LM Studio
+    server without any code change.
+    """
+    provider = (os.environ.get("LLM_PROVIDER") or "").strip().lower()
+
+    key = (
+        api_key
+        or os.environ.get("LLM_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or os.environ.get("GROQ_API_KEY")
+    )
+
+    # Infer the provider from whichever key was supplied, when not stated outright.
+    if not provider:
+        if os.environ.get("LLM_BASE_URL") or api_url or os.environ.get("LLAMA_API_URL"):
+            provider = ""
+        elif os.environ.get("OPENAI_API_KEY") and not os.environ.get("GROQ_API_KEY"):
+            provider = "openai"
+        else:
+            provider = "groq"
+
+    default_url, default_model = PROVIDER_DEFAULTS.get(provider, PROVIDER_DEFAULTS["groq"])
+
+    url = (
+        api_url
+        or os.environ.get("LLM_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
+        or os.environ.get("LLAMA_API_URL")
+        or default_url
+    )
+
+    name = (
+        model
+        or os.environ.get("LLM_MODEL")
+        or os.environ.get("OPENAI_MODEL")
+        or os.environ.get("LLAMA_MODEL")
+        or default_model
+    )
+
+    return key, url, name
+
 
 class LlamaAgent:
-    def __init__(self, api_key=None, api_url=None, model=None, tools: List[BaseTool] = None):
-        self.api_key = api_key or os.environ.get("GROQ_API_KEY")
-        self.api_url = api_url or os.environ.get("LLAMA_API_URL", "https://api.groq.com/openai/v1")
-        self.model = model or os.environ.get("LLAMA_MODEL", "llama-3.3-70b-versatile")
+    """Conversational tool-routing agent over any OpenAI-compatible Chat Completions API."""
+
+    def __init__(self, api_key=None, api_url=None, model=None, tools: List[BaseTool] = None,
+                 style_rules=None):
+        self.api_key, self.api_url, self.model = resolve_llm_config(api_key, api_url, model)
+        # Channel-specific presentation rules (Telegram, WhatsApp, dashboard...),
+        # appended to every system prompt so each surface renders correctly.
+        self.style_rules = style_rules
         self.tools: List[BaseTool] = tools or []
         self._tool_registry = {tool.get_name(): tool for tool in self.tools}
+        logger.info(f"LLM configured: model='{self.model}' endpoint='{self.api_url}'")
 
     def ask(self, user_message, user_id=None, max_retries=3):
         """Sends the message to the Llama (Groq) API with dynamically registered tool definitions.
@@ -24,7 +86,7 @@ class LlamaAgent:
         Maintains conversational history keyed by user_id via SQLite.
         """
         if not self.api_key:
-            return "Error: GROQ_API_KEY is not configured in the backend environment."
+            return "Error: no LLM API key configured. Set LLM_API_KEY (or OPENAI_API_KEY / GROQ_API_KEY)."
 
         url = f"{self.api_url.rstrip('/')}/chat/completions"
         headers = {
@@ -42,6 +104,11 @@ class LlamaAgent:
 
         system_prompt = (
             "You are an interactive Steam Wishlist Assistant. You have access to tools to check a user's wishlist, search for game details, compare prices to historical lows, check Steam bundle availability, and get review summaries.\n"
+            "CRITICAL FACTUAL RULES:\n"
+            "- You have NO knowledge of any game's price, discount, rating or release date. That information exists only in tool results.\n"
+            "- If the user names a game, or asks about any price, discount, historical low or rating, you MUST call a tool before answering. Never answer such a question from memory.\n"
+            "- Report tool results exactly as returned, including the currency shown. Never convert, estimate, round or invent a number, and never reuse a price from an earlier message.\n"
+            "- If a tool returns an error or no data, say so plainly instead of guessing.\n"
             "RULES FOR CONVERSATIONAL RESPONSES:\n"
             "- Be extremely concise, neat, and direct. Avoid overwhelming the user with long text blocks. Keep chat answers to 1-3 sentences maximum unless listing games.\n"
             "- Never repeat or list the entire wishlist games list unless explicitly asked to show the list.\n"
@@ -49,6 +116,8 @@ class LlamaAgent:
             "- Use double newlines \\n\\n for paragraph breaks to ensure neat formatting in Markdown.\n"
             "Refer to the conversation history to answer follow-up queries or remember context."
         )
+        if self.style_rules:
+            system_prompt += "\n" + self.style_rules
 
         tool_definitions = [tool.get_definition() for tool in self.tools]
         last_error = None
@@ -108,11 +177,15 @@ class LlamaAgent:
 
                     system_prompt_format = (
                         "You are an interactive Steam Wishlist Assistant.\n"
+                        "Every price, discount, rating and date in your answer must come verbatim from the tool "
+                        "results in this conversation. Never alter a number or add one that is not present there.\n"
                         "RULES FOR RESPONDING TO THE USER:\n"
                         "- If the user asks for a listing/list of all wishlist deals, use the header: *Steam Wishlist Live Sale Alert* and format the games neatly as bullet points with double newlines \\n\\n (bold game names, show discount, sale/initial price, and link).\n"
                         "- If the user is asking for advice, recommendations, help choosing what to buy, or 'what is the best', DO NOT just dump the entire list. Instead, analyze and compare the discounted games (considering discount percentage, price, and ratings). Select the top 1-2 absolute best deals on the wishlist and explain in a friendly, conversational manner why they are the best value (e.g. historical low, massive savings, or high review score).\n"
                         "- Keep responses extremely neat and readable. Do not use excessive emojis (keep at most 1-2 clean symbols in the entire response)."
                     )
+                    if self.style_rules:
+                        system_prompt_format += "\n" + self.style_rules
                     messages[0] = {"role": "system", "content": system_prompt_format}
 
                     second_payload = {"model": self.model, "messages": messages}
@@ -148,7 +221,7 @@ class LlamaAgent:
                     logger.error(f"Error on attempt {attempt + 1}: {e}")
                 time.sleep(0.5)
 
-        return f"Sorry, I couldn't process that request due to a Llama API connection issue: {last_error}"
+        return f"Sorry, I couldn't process that request due to an LLM API connection issue: {last_error}"
 
     def generate_proactive_digest(self, sale_items):
         """Generates a personalized, friendly daily deals digest using Llama."""
@@ -190,3 +263,8 @@ class LlamaAgent:
             logger.error(f"Error generating proactive digest: {e}")
 
         return "*Steam Wishlist Live Sale Alert!*\n\n" + deals_text
+
+
+# Provider-neutral alias — the agent speaks the OpenAI Chat Completions protocol,
+# so it is no longer Llama-specific. Both names refer to the same class.
+OpenAIAgent = LlamaAgent

@@ -8,7 +8,9 @@ import sqlite3
 import threading
 from datetime import datetime
 
-DB_PATH = os.environ.get("DISCORD_DB_PATH", "/app/discord_bot.db")
+from services.paths import resolve_data_path
+
+DB_PATH = resolve_data_path(os.environ.get("DISCORD_DB_PATH"), "discord_bot.db")
 _lock = threading.Lock()
 
 

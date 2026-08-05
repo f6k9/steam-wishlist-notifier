@@ -12,6 +12,10 @@ _project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
+from services.env import load_env
+
+load_env()
+
 # Declare custom sortable list component
 _sortable_list_component = components.declare_component(
     "sortable_list",

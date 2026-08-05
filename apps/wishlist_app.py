@@ -9,8 +9,12 @@ if _project_root not in sys.path:
 
 import uvicorn
 from fastapi import FastAPI, Form, Response
+from services.env import load_env
+
+load_env()
+
 from services.steam_client import SteamClient
-from services.notifier import WhatsAppNotifier
+from services.notifier import WhatsAppNotifier, TelegramNotifier, CompositeNotifier
 from services.llama_agent import LlamaAgent
 from services.monitor import WishlistMonitor
 from services.tools import (
@@ -29,7 +33,14 @@ class WishlistApp:
 
         # Instantiate core services (shared across monitor and agent)
         self.steam_client = SteamClient()
+
+        # WhatsApp replies stay on the Twilio notifier; the daily digest fans out
+        # to every channel that is configured.
         self.notifier = WhatsAppNotifier()
+        digest_channels = [self.notifier]
+        if os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"):
+            digest_channels.append(TelegramNotifier())
+        self.digest_notifier = CompositeNotifier(digest_channels)
 
         # Instantiate tool implementations and inject dependencies
         tools = [
@@ -47,7 +58,7 @@ class WishlistApp:
         # WishlistMonitor manages background scheduling — separate from FastAPI lifecycle
         self.monitor = WishlistMonitor(
             steam_client=self.steam_client,
-            notifier=self.notifier,
+            notifier=self.digest_notifier,
             steam_id=self.steam_id,
             agent=self.agent
         )

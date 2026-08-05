@@ -2,7 +2,9 @@ import logging
 import os
 from logging.handlers import RotatingFileHandler
 
-LOG_DIR = os.environ.get("LOG_DIR", "/app/logs")
+from services.paths import resolve_data_path
+
+LOG_DIR = resolve_data_path(os.environ.get("LOG_DIR"), "logs")
 LOG_FILE = os.path.join(LOG_DIR, "app.log")
 
 _configured_loggers: set = set()

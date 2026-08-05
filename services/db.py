@@ -15,7 +15,11 @@ import sqlite3
 import threading
 from datetime import datetime
 
-DB_PATH = os.environ.get("DB_PATH", "/app/steam_data.db")
+from services.paths import resolve_data_path
+
+# Configured for Docker (/app/...) but resolved to the project root when running
+# on a host, so local runs don't create a stray C:\app database.
+DB_PATH = resolve_data_path(os.environ.get("DB_PATH"), "steam_data.db")
 
 _lock = threading.Lock()
 

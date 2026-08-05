@@ -54,8 +54,11 @@ class WishlistMonitor:
                                 sale_items.append(msg)
 
                         if len(sale_items) > 5:
+                            extra = len(sale_items) - 5
                             sale_items = sale_items[:5]
-                            sale_items.append("...and more deals are live! Check your Steam app.")
+                            sale_items.append(
+                                f"...and {extra} more {'deal' if extra == 1 else 'deals'} on your wishlist."
+                            )
 
                         if sale_items:
                             if self.agent:
