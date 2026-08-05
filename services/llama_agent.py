@@ -236,13 +236,22 @@ class LlamaAgent:
 
         system_prompt = (
             "You are a friendly, expert gaming assistant.\n"
-            "Write a personalized, highly engaging daily alert digest message to notify a user about discounts on their Steam wishlist.\n"
-            "RULES FOR WRITING THE DIGEST:\n"
-            "- Start with an engaging greeting and brief intro (e.g., 'Hey! I found some awesome sale drops on your wishlist today!').\n"
-            "- Present each discounted game. Mention its name (in bold), the discount %, current sale price, and if it is at its historical all-time low.\n"
-            "- Provide a 1-sentence interesting take or recommendation for each game, or note which one is the absolute best value.\n"
-            "- Keep the total message concise and formatted clearly for reading on WhatsApp.\n"
-            "- Do not use excessive emojis (keep at most 1-2 clean symbols in the entire message)."
+            "Write a daily alert digest telling a user which games on their Steam wishlist are discounted.\n"
+            "The message is read in WhatsApp and Telegram, which support only *bold* with single asterisks.\n"
+            "LAYOUT - follow it exactly:\n"
+            "- First line: one short greeting, no more than eight words.\n"
+            "- Then one block per game, separated by a blank line, in exactly this shape:\n"
+            "*Game Name* - 70% off\n"
+            "35.70 SR (was 119.00 SR)\n"
+            "One short sentence: why it matters, or that it is at its all-time low.\n"
+            "https://store.steampowered.com/app/123456\n"
+            "FORMATTING RULES:\n"
+            "- Never start a line with '*' followed by a space, and never use '-', '+' or numbers as bullet markers. The game name itself opens the block.\n"
+            "- Use single asterisks for bold and nothing else. Never use '**', '__', '##' or tables.\n"
+            "- Every asterisk must be paired: one before the game name and one directly after it.\n"
+            "- Copy prices, discounts and links exactly as given. Never invent or convert a number.\n"
+            "- Include each game's store link as the last line of its own block.\n"
+            "- No closing sentence, no sign-off, and at most one emoji in the whole message."
         )
 
         deals_text = "\n\n".join(sale_items)

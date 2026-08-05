@@ -36,13 +36,25 @@ def build_notifier():
     """Assembles every channel that has credentials configured."""
     channels = []
 
-    if os.environ.get("TWILIO_ACCOUNT_SID") and os.environ.get("TO_WHATSAPP"):
-        channels.append(WhatsAppNotifier())
-        logger.info("WhatsApp channel enabled.")
+    whatsapp_ready = bool(
+        os.environ.get("TWILIO_ACCOUNT_SID")
+        and os.environ.get("TWILIO_AUTH_TOKEN")
+        and os.environ.get("FROM_WHATSAPP")
+        and os.environ.get("TO_WHATSAPP")
+    )
+    telegram_ready = bool(
+        os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID")
+    )
 
-    if os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"):
+    # Spell out what is and is not configured: on a scheduled runner this log is
+    # the only way to tell a missing secret from a delivery failure.
+    logger.info(f"WhatsApp configured: {whatsapp_ready}")
+    logger.info(f"Telegram configured: {telegram_ready}")
+
+    if whatsapp_ready:
+        channels.append(WhatsAppNotifier())
+    if telegram_ready:
         channels.append(TelegramNotifier())
-        logger.info("Telegram channel enabled.")
 
     return CompositeNotifier(channels), len(channels)
 
@@ -86,11 +98,18 @@ def main():
         agent=agent,
     )
 
-    sent = monitor.check_once()
-    logger.info("Digest sent." if sent else "Nothing sent on this run.")
+    result = monitor.check_once()
+    logger.info(f"Result: {result}")
 
-    # A quiet day is a success, not a failure — never fail the scheduled job for it.
-    return 0
+    # A quiet day is a success; a delivery failure must not look like one, or a
+    # scheduled run stays green while no message ever arrives.
+    if result == "sent":
+        return 0
+    if result in ("no_deals", "no_wishlist"):
+        return 0
+
+    logger.critical(f"Run finished without sending a digest ({result}).")
+    return 1
 
 
 if __name__ == "__main__":

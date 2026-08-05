@@ -55,31 +55,38 @@ class WishlistMonitor:
     def check_once(self):
         """Runs a single wishlist check and sends the digest if anything is on sale.
 
-        Returns True when a notification was sent. Kept separate from the loop so
-        scheduled runners (cron, GitHub Actions) can invoke one pass and exit.
+        Returns one of 'sent', 'no_steam_id', 'no_wishlist', 'no_deals' or
+        'send_failed'. Kept separate from the loop so scheduled runners (cron,
+        GitHub Actions) can invoke one pass, report accurately, and exit.
         """
         if not self.steam_id:
             logger.warning("STEAM_ID not set. Skipping check.")
-            return False
+            return "no_steam_id"
 
         logger.info("Checking Steam wishlist...")
         items = self.steam_client.get_wishlist(self.steam_id)
         if not items:
             logger.warning("Could not retrieve wishlist or wishlist is empty/private.")
-            return False
+            return "no_wishlist"
 
+        logger.info(f"Wishlist returned {len(items)} items.")
         sale_items = self.build_sale_items(items)
         if not sale_items:
             logger.info("No games are on sale today.")
-            return False
+            return "no_deals"
 
+        logger.info(f"{len(sale_items)} deal blocks to report.")
         if self.agent:
             logger.info("Generating proactive daily digest using LlamaAgent...")
             alert_message = self.agent.generate_proactive_digest(sale_items)
         else:
             alert_message = "Steam Wishlist Live Sale Alert!\n\n" + "\n\n".join(sale_items)
 
-        return self.notifier.check_and_send_daily_alert(alert_message)
+        if self.notifier.check_and_send_daily_alert(alert_message):
+            return "sent"
+
+        logger.error("Deals were found but no channel accepted the message.")
+        return "send_failed"
 
     def run_daily_loop(self):
         """Background loop that checks the wishlist and sends a deal summary once every 24 hours."""
