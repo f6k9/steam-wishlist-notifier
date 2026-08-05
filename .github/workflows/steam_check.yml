@@ -2,7 +2,7 @@ name: Daily Steam Wishlist Sale Check
 
 on:
   schedule:
-    # Runs everyday at 12:00 PM UTC
+    # 12:00 UTC = 15:00 Riyadh. GitHub's scheduler can lag by several minutes.
     - cron: '0 12 * * *'
   workflow_dispatch: # Allows manual trigger via the GitHub Actions UI
 
@@ -11,24 +11,49 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
 
-    - name: Install Dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-    - name: Run Script
-      env:
-        STEAM_ID: ${{ secrets.STEAM_ID }}
-        TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
-        TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
-        FROM_WHATSAPP: ${{ secrets.FROM_WHATSAPP }}
-        TO_WHATSAPP: ${{ secrets.TO_WHATSAPP }}
-      run: python main.py
+      # The database holds the wishlist cache and the all-time-low price history.
+      # Without it every run re-bootstraps from CheapShark and forgets any low
+      # recorded on a previous day.
+      - name: Restore price history
+        uses: actions/cache@v4
+        with:
+          path: steam_data.db
+          key: steam-data-${{ github.run_id }}
+          restore-keys: |
+            steam-data-
+
+      - name: Send daily digest
+        env:
+          # Steam
+          STEAM_ID: ${{ secrets.STEAM_ID }}
+          STEAM_API_KEY: ${{ secrets.STEAM_API_KEY }}
+          STEAM_COOKIE_SECURE: ${{ secrets.STEAM_COOKIE_SECURE }}
+          # LLM — any OpenAI-compatible provider
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          # WhatsApp via Twilio
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          FROM_WHATSAPP: ${{ secrets.FROM_WHATSAPP }}
+          TO_WHATSAPP: ${{ secrets.TO_WHATSAPP }}
+          # Telegram
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Keep runtime data beside the checkout rather than the container path
+          DB_PATH: steam_data.db
+          LOG_DIR: logs
+        run: python scripts/send_daily_digest.py
